@@ -1,0 +1,21 @@
+{
+  "name": "mongodb-exporter",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.9.0",
+    "@vercel/schedules": "^0.0.3",
+    "mongodb": "^7.10.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
