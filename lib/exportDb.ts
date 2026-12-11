@@ -1,18 +1,21 @@
-import { MongoClient, type FindCursor } from "mongodb";
-import { put, list, del } from "@vercel/blob";
+import { MongoClient, BSON, type FindCursor } from "mongodb";
+import { put, list, del, BlobNotFoundError } from "@vercel/blob";
 import { Readable, pipeline } from "node:stream";
 import { createGzip } from "node:zlib";
-import { EJSON } from "bson";
+
+const { EJSON } = BSON;
 
 const PREFIX = "backups/mongo/";
 const KEEP_DAYS = 30;
+const COMPLETE_MARKER = "_complete.json";
 
 function dateStr(d: Date) {
   return d.toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
 }
 
-async function* toNdjson(cursor: FindCursor) {
+async function* toNdjson(cursor: FindCursor, onDocument: () => void) {
   for await (const doc of cursor) {
+    onDocument();
     yield EJSON.stringify(doc, { relaxed: false }) + "\n";
   }
 }
@@ -73,6 +76,10 @@ export async function runExportDb() {
   try {
     await client.connect();
     const db = client.db();
+    const markerPath = `${PREFIX}${day}/${COMPLETE_MARKER}`;
+    await del(markerPath).catch((err: unknown) => {
+      if (!(err instanceof BlobNotFoundError)) throw err;
+    });
 
     const collections = (
       await db
@@ -82,13 +89,18 @@ export async function runExportDb() {
       .map((c) => c.name)
       .filter((n) => !n.startsWith("system."));
 
+    const exported: { name: string; documents: number }[] = [];
+
     for (const name of collections) {
       const col = db.collection(name);
       const base = `${PREFIX}${day}/${name}`;
+      let documents = 0;
 
       await uploadStream(
         `${base}.ndjson.gz`,
-        toNdjson(col.find({}, { batchSize: 1000 })),
+        toNdjson(col.find({}, { batchSize: 1000 }), () => {
+          documents++;
+        }),
       );
 
       const indexes = await col.indexes();
@@ -99,8 +111,28 @@ export async function runExportDb() {
         })(),
       );
 
-      console.log(`Exported ${name}`);
+      exported.push({ name, documents });
+      console.log(`Exported ${name} (${documents} documents)`);
     }
+
+    await put(
+      markerPath,
+      JSON.stringify({
+        database: db.databaseName,
+        startedAt: now.toISOString(),
+        finishedAt: new Date().toISOString(),
+        collections: exported,
+      }),
+      {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType: "application/json",
+      },
+    );
+    console.log(
+      `Export of "${db.databaseName}" complete: ${exported.length} collections`,
+    );
 
     // Only prune after a fully successful export, so a failed run never shrinks your history.
     await cleanupOldBackups(now);
