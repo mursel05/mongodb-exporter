@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { MongoClient } from "mongodb";
 
-const DUMPED_LINE = /done dumping ([^.\s]+)\.(\S+) \((\d+) documents?\)/g;
+const DUMPED_LINE = /done dumping `?([^.\s`]+)\.([^\s`]+)`? \((\d+) documents?\)/g;
 
 const [logFile] = process.argv.slice(2);
 if (!logFile) throw new Error("Usage: verify.ts <mongodump-log>");
