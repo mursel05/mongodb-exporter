@@ -1,0 +1,71 @@
+name: MongoDB backup
+
+on:
+  schedule:
+    - cron: "0 22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mongodb-backup
+  cancel-in-progress: false
+
+env:
+  MONGO_IMAGE: mongo:8.0
+  ARCHIVE: backup.archive.gz
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      restore-target:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Dump
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+        run: |
+          set +e
+          docker run --rm -e MONGODB_URI -v "$PWD:/work" -w /work "$MONGO_IMAGE" \
+            sh -c 'mongodump --uri="$MONGODB_URI" --archive="$1" --gzip' sh "$ARCHIVE" 2> dump.log
+          status=$?
+          cat dump.log
+          exit $status
+
+      - name: Restore into throwaway MongoDB
+        run: |
+          docker run --rm --network host -v "$PWD:/work" -w /work "$MONGO_IMAGE" \
+            mongorestore --uri=mongodb://localhost:27017 --archive="$ARCHIVE" --gzip --drop
+          ls -lh "$ARCHIVE"
+
+      - name: Verify document counts
+        run: node --experimental-strip-types scripts/verify.ts dump.log
+
+      - name: Upload to Vercel Blob
+        env:
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+        run: node --experimental-strip-types scripts/upload.ts "$ARCHIVE"
+
+      - name: Prune backups older than 30 days
+        env:
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+        run: node --experimental-strip-types scripts/prune.ts
